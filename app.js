@@ -1,11 +1,13 @@
 async function getAdvice() {
     const city = document.getElementById("city").value.trim();
+    const weatherInfo = document.getElementById("weatherInfo");
 
     if (city === "") {
-        alert("Please enter your city!");
+        weatherInfo.innerText = "⚠️ Please enter a city name (e.g., Jaipur, Delhi, Shimla).";
         return;
     }
 
+    weatherInfo.innerText = "Checking weather...";
     document.getElementById("clothing").innerText = "Checking weather...";
     document.getElementById("safety").innerText = "Loading...";
     document.getElementById("travel").innerText = "Loading...";
@@ -16,15 +18,25 @@ async function getAdvice() {
         );
 
         if (!weatherResponse.ok) {
-            throw new Error("Weather unavailable");
+            throw new Error("CITY_NOT_FOUND");
         }
 
         const weatherData = await weatherResponse.json();
 
-        const current = weatherData.current_condition[0];
+        if (!weatherData.current_condition || weatherData.current_condition.length === 0) {
+            throw new Error("CITY_NOT_FOUND");
+        }
 
+        const current = weatherData.current_condition[0];
         const temp = Number(current.temp_C);
         const wind = Number(current.windspeedKmph);
+        const matchedCity =
+            weatherData.nearest_area &&
+            weatherData.nearest_area[0] &&
+            weatherData.nearest_area[0].areaName &&
+            weatherData.nearest_area[0].areaName[0]
+                ? weatherData.nearest_area[0].areaName[0].value
+                : city;
 
         const backendResponse = await fetch(
             "https://knkddz8qhl.execute-api.ap-southeast-2.amazonaws.com/advice",
@@ -34,7 +46,7 @@ async function getAdvice() {
                     "Content-Type": "application/json"
                 },
                 body: JSON.stringify({
-                    city: city,
+                    city: matchedCity,
                     temperature: temp,
                     wind: wind
                 })
@@ -47,92 +59,28 @@ async function getAdvice() {
 
         const advice = await backendResponse.json();
 
-        document.getElementById("clothing").innerText =
-            advice.clothing;
-document.getElementById("weatherInfo").innerText =
-    `📍 ${advice.city || city} | 🌡️ ${advice.temperature ?? temp}°C | 💨 Wind: ${advice.wind ?? wind} km/h | ⚠️ Cold Risk: ${advice.cold_risk || "N/A"}`;
-        document.getElementById("safety").innerText =
-            advice.safety;
+        weatherInfo.innerText =
+            `📍 ${advice.city || matchedCity} | 🌡️ ${advice.temperature ?? temp}°C | 💨 Wind: ${advice.wind ?? wind} km/h | ⚠️ Cold Risk: ${advice.cold_risk || "N/A"}`;
 
-        document.getElementById("travel").innerText =
-            advice.travel;
+        document.getElementById("clothing").innerText = advice.clothing;
+        document.getElementById("safety").innerText = advice.safety;
+        document.getElementById("travel").innerText = advice.travel;
 
         console.log("Backend Response:", advice);
 
     } catch (error) {
         console.error(error);
 
+        weatherInfo.innerText =
+            "⚠️ City not found. Please enter a major city name (e.g., Jaipur, Delhi, Shimla).";
+
         document.getElementById("clothing").innerText =
-            "Unable to fetch recommendations.";
+            "Unable to fetch recommendations for this location.";
 
         document.getElementById("safety").innerText =
-            "Please try again.";
+            "Please try entering a valid city name.";
 
         document.getElementById("travel").innerText =
-            "Check your local weather.";
+            "Check your local weather for exact area updates.";
     }
-}
-function sendMessage() {
-    const input = document.getElementById("userMessage");
-    const chatBox = document.getElementById("chatBox");
-
-    const message = input.value.trim();
-
-    if (message === "") {
-        alert("Please enter a question!");
-        return;
-    }
-
-    // User message show karo
-    const userDiv = document.createElement("div");
-    userDiv.className = "user-message";
-    userDiv.innerText = message;
-    chatBox.appendChild(userDiv);
-
-    // Bot response
-    const botDiv = document.createElement("div");
-    botDiv.className = "bot-message";
-    botDiv.innerText = getWinterResponse(message);
-    chatBox.appendChild(botDiv);
-
-    input.value = "";
-    chatBox.scrollTop = chatBox.scrollHeight;
-}
-
-function getWinterResponse(message) {
-    message = message.toLowerCase();
-
-    if (message.includes("fog") && (message.includes("warm") || message.includes("wear") || message.includes("clothes"))) {
-        return "In foggy weather, wear layered thermals, a windproof jacket, scarf, gloves and cover your ears to retain body heat.";
-    }
-
-    if (message.includes("cold") || message.includes("temperature")) {
-        return "In cold weather, wear warm layers, a jacket, gloves and cover your head. Check the current temperature before going outside.";
-    }
-
-    if (message.includes("clothes") || message.includes("wear")) {
-        return "Wear thermal clothing, a warm sweater, a jacket, socks and gloves. Use multiple layers to stay warm.";
-    }
-
-    if (message.includes("travel") || message.includes("road")) {
-        return "Before winter travel, check weather and road conditions, keep your phone charged and carry warm clothes.";
-    }
-
-    if (message.includes("fog")) {
-        return "In foggy conditions, drive slowly, maintain safe distance, use fog lights if available and avoid sudden braking.";
-    }
-
-    if (message.includes("health") || message.includes("safety")) {
-        return "Stay warm, drink enough water and avoid prolonged exposure to extreme cold. Seek medical help if you experience signs of hypothermia.";
-    }
-
-    if (message.includes("snow")) {
-        return "During snowfall, wear waterproof warm clothing and shoes with good grip. Check local travel advisories before leaving.";
-    }
-
-    if (message.includes("hello") || message.includes("hi")) {
-        return "Hello! I am WinterCare AI. Ask me about winter clothing, cold weather safety, fog or travel tips.";
-    }
-
-    return "I can help with winter clothing, cold weather safety, fog, snow and travel. Please ask me a winter-related question!";
 }
