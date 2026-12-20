@@ -1,7 +1,7 @@
 const API_BASE = "https://knkddz8qhl.execute-api.ap-southeast-2.amazonaws.com";
 
 let lastWeatherContext = null;
-let chatHistory = []; // Multi-turn memory for follow-ups like "morning me jaunga"
+let chatHistory = [];
 
 const FALLBACK_COORDS = {
     jaipur: { lat: 26.9124, lon: 75.7873, displayName: "Jaipur, Rajasthan" },
@@ -44,6 +44,31 @@ function formatBotReply(text) {
         .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
         .replace(/`([^`]+)`/g, "<code>$1</code>")
         .replace(/\n/g, "<br>");
+}
+
+function buildRuleAdvice(city, temp, wind) {
+    let risk = "LOW";
+    let clothing = "Light layers or a casual jacket are enough for mornings and evenings.";
+    let safety = "Stay hydrated and use moisturizer in dry winter air.";
+    let travel = "Normal travel conditions; carry a light jacket if returning late.";
+
+    if (temp <= 8) {
+        risk = "HIGH";
+        clothing = "Wear thermal innerwear, a heavy sweater, windproof jacket, gloves, and a cap.";
+        safety = "Limit early morning/night exposure and drink warm fluids.";
+        travel = "Watch out for dense fog and icy patches; drive slowly with fog lights.";
+    } else if (temp <= 15) {
+        risk = "MODERATE";
+        clothing = "Wear a warm sweater or layered jacket, especially in the morning and evening.";
+        safety = "Stay hydrated and keep your ears/chest covered in windy weather.";
+        travel = "Check visibility before early morning travel and keep an extra layer handy.";
+    }
+
+    if (wind > 25) {
+        safety += " Strong winds can increase chill; wear wind-resistant outer layers.";
+    }
+
+    return { city, temperature: temp, wind, cold_risk: risk, clothing, safety, travel };
 }
 
 async function resolveOpenMeteo(queryClean) {
@@ -173,11 +198,12 @@ async function fetchWeatherBundle(lat, lon) {
 }
 
 async function getAdvice() {
-    const city = document.getElementById("city").value.trim();
+    const cityInput = document.getElementById("city");
     const weatherInfo = document.getElementById("weatherInfo");
+    const city = cityInput ? cityInput.value.trim() : "";
 
     if (!city) {
-        weatherInfo.innerText = "⚠️ Please enter a location (e.g., Jaipur, Kukas, Delhi, Jammu).";
+        weatherInfo.innerText = "Please enter a location (e.g., Jaipur, Kukas, Delhi, Jammu).";
         return;
     }
 
@@ -192,14 +218,23 @@ async function getAdvice() {
         const temp = Math.round(Number(weatherData.current.temperature_2m));
         const wind = Math.round(Number(weatherData.current.wind_speed_10m));
 
-        const backendResponse = await fetch(`${API_BASE}/advice`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ city: displayName, temperature: temp, wind })
-        });
+        let advice = null;
+        try {
+            const backendResponse = await fetch(`${API_BASE}/advice`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ city: displayName, temperature: temp, wind })
+            });
+            if (backendResponse.ok) {
+                advice = await backendResponse.json();
+            }
+        } catch (_) {
+            advice = null;
+        }
 
-        if (!backendResponse.ok) throw new Error(`BACKEND_HTTP_${backendResponse.status}`);
-        const advice = await backendResponse.json();
+        if (!advice) {
+            advice = buildRuleAdvice(displayName, temp, wind);
+        }
 
         const finalCity = cleanPlaceName(advice.city, displayName);
         const finalTemp = advice.temperature ?? temp;
@@ -220,15 +255,15 @@ async function getAdvice() {
         };
 
         weatherInfo.innerText =
-            `📍 ${finalCity} | 🌡️ ${finalTemp}°C | 💨 Wind: ${finalWind} km/h | ⚠️ Cold Risk: ${finalRisk}`;
+            `${finalCity} | ${finalTemp}°C | Wind: ${finalWind} km/h | Cold Risk: ${finalRisk}`;
         document.getElementById("clothing").innerText = advice.clothing;
         document.getElementById("safety").innerText = advice.safety;
         document.getElementById("travel").innerText = advice.travel;
     } catch (error) {
         console.error("getAdvice error:", error);
-        weatherInfo.innerText = `⚠️ ${error.message || "Location not found on the map."}`;
+        weatherInfo.innerText = `${error.message || "Location not found on the map."}`;
         document.getElementById("clothing").innerText = "Unable to fetch recommendations for this location.";
-        document.getElementById("safety").innerText = "Please check spelling or network/Brave Shields and try again.";
+        document.getElementById("safety").innerText = "Please check spelling or network and try again.";
         document.getElementById("travel").innerText = "Check your local weather for exact area updates.";
     }
 }
@@ -278,9 +313,7 @@ async function sendMessage() {
                 city: activeCity,
                 bundle: weatherPayload
             };
-        } catch (_) {
-            // Keep prior context if lookup fails
-        }
+        } catch (_) {}
     }
 
     try {
@@ -343,12 +376,22 @@ function buildLocalFallback(message, city, bundle) {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-    const input = document.getElementById("userMessage");
-    if (input) {
-        input.addEventListener("keydown", (event) => {
-            if (event.key === "Enter") {
+    const chatInput = document.getElementById("userMessage");
+    if (chatInput) {
+        chatInput.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 sendMessage();
+            }
+        });
+    }
+
+    const cityInput = document.getElementById("city");
+    if (cityInput) {
+        cityInput.addEventListener("keydown", (event) => {
+            if (event.key === "Enter") {
+                event.preventDefault();
+                getAdvice();
             }
         });
     }
