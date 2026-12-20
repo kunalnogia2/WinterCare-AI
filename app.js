@@ -5,7 +5,7 @@ let chatHistory = []; // Multi-turn memory for follow-ups like "morning me jaung
 
 function cleanPlaceName(rawName, fallback = "") {
     if (!rawName) return fallback;
-    // Remove Devanagari/non-Latin clutter if mixed in Nominatim display_name
+    // Remove Devanagari/non-Latin clutter if mixed in display_name
     const parts = rawName
         .split(",")
         .map((p) => p.trim())
@@ -13,28 +13,101 @@ function cleanPlaceName(rawName, fallback = "") {
     return (parts.slice(0, 2).join(", ") || fallback).trim();
 }
 
-async function resolveLocation(rawQuery) {
-    const queryClean = rawQuery.trim();
-    const queryLower = queryClean.toLowerCase();
+function escapeHtml(text) {
+    return String(text || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
 
-    const [globalRes, indiaRes] = await Promise.all([
+function formatBotReply(text) {
+    const safe = escapeHtml(text);
+    return safe
+        .replace(/^###\s+(.*)$/gm, "<strong>$1</strong>")
+        .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/\n/g, "<br>");
+}
+
+async function resolveOpenMeteo(queryClean) {
+    const url =
+        `https://geocoding-api.open-meteo.com/v1/search` +
+        `?name=${encodeURIComponent(queryClean)}&count=8&language=en&format=json`;
+    const res = await fetch(url);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const results = Array.isArray(data?.results) ? data.results : [];
+
+    return results.map((item) => ({
+        lat: Number(item.latitude),
+        lon: Number(item.longitude),
+        name: item.name || "",
+        display_name: [item.name, item.admin1, item.country].filter(Boolean).join(", "),
+        country_code: (item.country_code || "").toLowerCase(),
+    }));
+}
+
+async function resolveNominatim(queryClean) {
+    const headers = { Accept: "application/json" };
+    const [globalRes, indiaRes] = await Promise.allSettled([
         fetch(
-            `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&accept-language=en&limit=8&q=${encodeURIComponent(queryClean)}`
+            `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&accept-language=en&limit=8&q=${encodeURIComponent(queryClean)}`,
+            { headers }
         ),
         fetch(
-            `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&accept-language=en&limit=5&countrycodes=in&q=${encodeURIComponent(queryClean)}`
+            `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&accept-language=en&limit=5&countrycodes=in&q=${encodeURIComponent(queryClean)}`,
+            { headers }
         )
     ]);
 
-    const globalData = globalRes.ok ? await globalRes.json() : [];
-    const indiaData = indiaRes.ok ? await indiaRes.json() : [];
-    const combined = [...indiaData, ...globalData];
+    const globalData =
+        globalRes.status === "fulfilled" && globalRes.value.ok
+            ? await globalRes.value.json()
+            : [];
+    const indiaData =
+        indiaRes.status === "fulfilled" && indiaRes.value.ok
+            ? await indiaRes.value.json()
+            : [];
 
-    if (!combined.length) throw new Error("LOCATION_NOT_FOUND");
+    return [...indiaData, ...globalData].map((item) => ({
+        lat: Number(item.lat),
+        lon: Number(item.lon),
+        name: item.name || "",
+        display_name: item.display_name || "",
+        country_code: (item.address?.country_code || "").toLowerCase(),
+    }));
+}
+
+async function resolveLocation(rawQuery) {
+    const queryClean = String(rawQuery || "").trim();
+    if (!queryClean) throw new Error("LOCATION_NOT_FOUND");
+    const queryLower = queryClean.toLowerCase();
+
+    let combined = [];
+    try {
+        combined = await resolveOpenMeteo(queryClean);
+    } catch (_) {
+        combined = [];
+    }
+
+    if (!combined.length) {
+        try {
+            combined = await resolveNominatim(queryClean);
+        } catch (_) {
+            combined = [];
+        }
+    }
+
+    const valid = combined.filter(
+        (item) => Number.isFinite(item.lat) && Number.isFinite(item.lon)
+    );
+    if (!valid.length) throw new Error("LOCATION_NOT_FOUND");
 
     const seen = new Set();
-    const candidates = combined.filter((item) => {
-        const key = `${Number(item.lat).toFixed(3)}_${Number(item.lon).toFixed(3)}`;
+    const candidates = valid.filter((item) => {
+        const key = `${item.lat.toFixed(3)}_${item.lon.toFixed(3)}`;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
@@ -44,16 +117,18 @@ async function resolveLocation(rawQuery) {
         let score = 0;
         const name = (item.name || "").toLowerCase();
         const display = (item.display_name || "").toLowerCase();
-        const cc = (item.address?.country_code || "").toLowerCase();
+        const cc = item.country_code || "";
 
         if (name === queryLower) score += 50;
         else if (name.startsWith(queryLower)) score += 25;
         else if (display.includes(queryLower)) score += 10;
 
-        if (cc === "in") score += 35;
+        if (cc === "in" || display.includes(", india")) score += 35;
         if (display.includes("rajasthan")) score += 20;
         if (display.includes("jaipur")) score += 15;
-        if (queryLower.length <= 6 && name !== queryLower && !display.includes(", india")) score -= 20;
+        if (queryLower.length <= 6 && name !== queryLower && !display.includes(", india")) {
+            score -= 20;
+        }
         return score;
     };
 
@@ -61,7 +136,7 @@ async function resolveLocation(rawQuery) {
     const place = candidates[0];
     const displayName = cleanPlaceName(place.display_name, queryClean);
 
-    return { lat: Number(place.lat), lon: Number(place.lon), displayName };
+    return { lat: place.lat, lon: place.lon, displayName };
 }
 
 async function fetchWeatherBundle(lat, lon) {
@@ -147,7 +222,6 @@ function extractCityQuick(text) {
     return null;
 }
 
-
 async function sendMessage() {
     const input = document.getElementById("userMessage");
     const chatBox = document.getElementById("chatBox");
@@ -180,7 +254,11 @@ async function sendMessage() {
             const loc = await resolveLocation(mentionedCity);
             weatherPayload = await fetchWeatherBundle(loc.lat, loc.lon);
             activeCity = loc.displayName;
-            lastWeatherContext = { ...(lastWeatherContext || {}), city: activeCity, bundle: weatherPayload };
+            lastWeatherContext = {
+                ...(lastWeatherContext || {}),
+                city: activeCity,
+                bundle: weatherPayload
+            };
         } catch (_) {
             // Keep prior context if lookup fails
         }
@@ -198,14 +276,16 @@ async function sendMessage() {
             })
         });
 
-        if (!res.ok) throw new Error("CHAT_ENDPOINT_NOT_READY");
+        if (!res.ok) throw new Error(`HTTP_${res.status}`);
         const data = await res.json();
         const reply = data.reply || "No response received.";
         chatHistory.push({ role: "assistant", content: reply });
-        botDiv.innerText = reply;
+        botDiv.innerHTML = formatBotReply(reply);
     } catch (err) {
-  return `DEBUG: ${err.message}`;
-}
+        console.error(err);
+        const fallback = buildLocalFallback(message, activeCity, weatherPayload);
+        botDiv.innerHTML = `${formatBotReply(fallback)}<br><small>DEBUG: ${escapeHtml(err.message)}</small>`;
+    }
 
     chatBox.scrollTop = chatBox.scrollHeight;
 }
@@ -219,8 +299,8 @@ function buildLocalFallback(message, city, bundle) {
         const dates = bundle.daily.time;
         const mins = bundle.daily.temperature_2m_min;
         const maxs = bundle.daily.temperature_2m_max;
-        const targetDay = lower.includes("kal") || lower.includes("tomorrow") ? 4 : 3; // past_days=3 -> index 3 is today
-        const dayStr = dates[targetDay];
+        const targetDay = lower.includes("kal") || lower.includes("tomorrow") ? 4 : 3;
+        const dayStr = dates[targetDay] || dates[0];
         const slot = lower.includes("morning") || lower.includes("subah") ? `${dayStr}T07:00` : null;
         let slotTemp = null;
         if (slot) {
