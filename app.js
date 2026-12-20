@@ -3,9 +3,24 @@ const API_BASE = "https://knkddz8qhl.execute-api.ap-southeast-2.amazonaws.com";
 let lastWeatherContext = null;
 let chatHistory = []; // Multi-turn memory for follow-ups like "morning me jaunga"
 
+const FALLBACK_COORDS = {
+    jaipur: { lat: 26.9124, lon: 75.7873, displayName: "Jaipur, Rajasthan" },
+    amer: { lat: 26.9855, lon: 75.8513, displayName: "Amer, Jaipur" },
+    amber: { lat: 26.9855, lon: 75.8513, displayName: "Amer, Jaipur" },
+    kukas: { lat: 27.04, lon: 75.9, displayName: "Kukas, Jaipur" },
+    kotputli: { lat: 27.7016, lon: 76.1977, displayName: "Kotputli, Rajasthan" },
+    delhi: { lat: 28.6139, lon: 77.209, displayName: "New Delhi, Delhi" },
+    "new delhi": { lat: 28.6139, lon: 77.209, displayName: "New Delhi, Delhi" },
+    jammu: { lat: 32.7266, lon: 74.857, displayName: "Jammu, Jammu & Kashmir" },
+    shimla: { lat: 31.1048, lon: 77.1734, displayName: "Shimla, Himachal Pradesh" },
+    manali: { lat: 32.2432, lon: 77.1892, displayName: "Manali, Himachal Pradesh" },
+    srinagar: { lat: 34.0837, lon: 74.7973, displayName: "Srinagar, Jammu & Kashmir" },
+    mumbai: { lat: 19.076, lon: 72.8777, displayName: "Mumbai, Maharashtra" },
+    london: { lat: 51.5072, lon: -0.1276, displayName: "London, United Kingdom" }
+};
+
 function cleanPlaceName(rawName, fallback = "") {
     if (!rawName) return fallback;
-    // Remove Devanagari/non-Latin clutter if mixed in display_name
     const parts = rawName
         .split(",")
         .map((p) => p.trim())
@@ -45,7 +60,7 @@ async function resolveOpenMeteo(queryClean) {
         lon: Number(item.longitude),
         name: item.name || "",
         display_name: [item.name, item.admin1, item.country].filter(Boolean).join(", "),
-        country_code: (item.country_code || "").toLowerCase(),
+        country_code: (item.country_code || "").toLowerCase()
     }));
 }
 
@@ -76,13 +91,13 @@ async function resolveNominatim(queryClean) {
         lon: Number(item.lon),
         name: item.name || "",
         display_name: item.display_name || "",
-        country_code: (item.address?.country_code || "").toLowerCase(),
+        country_code: (item.address?.country_code || "").toLowerCase()
     }));
 }
 
 async function resolveLocation(rawQuery) {
     const queryClean = String(rawQuery || "").trim();
-    if (!queryClean) throw new Error("LOCATION_NOT_FOUND");
+    if (!queryClean) throw new Error("LOCATION_EMPTY");
     const queryLower = queryClean.toLowerCase();
 
     let combined = [];
@@ -103,7 +118,12 @@ async function resolveLocation(rawQuery) {
     const valid = combined.filter(
         (item) => Number.isFinite(item.lat) && Number.isFinite(item.lon)
     );
-    if (!valid.length) throw new Error("LOCATION_NOT_FOUND");
+
+    if (!valid.length) {
+        const preset = FALLBACK_COORDS[queryLower];
+        if (preset) return preset;
+        throw new Error(`GEOCODE_EMPTY: ${queryClean}`);
+    }
 
     const seen = new Set();
     const candidates = valid.filter((item) => {
@@ -148,7 +168,7 @@ async function fetchWeatherBundle(lat, lon) {
         `&past_days=3&forecast_days=6&timezone=auto`;
 
     const res = await fetch(url);
-    if (!res.ok) throw new Error("WEATHER_UNAVAILABLE");
+    if (!res.ok) throw new Error(`WEATHER_HTTP_${res.status}`);
     return await res.json();
 }
 
@@ -157,7 +177,7 @@ async function getAdvice() {
     const weatherInfo = document.getElementById("weatherInfo");
 
     if (!city) {
-        weatherInfo.innerText = "⚠️ Please enter a location (e.g., Jaipur, Kukas, Delhi, London).";
+        weatherInfo.innerText = "⚠️ Please enter a location (e.g., Jaipur, Kukas, Delhi, Jammu).";
         return;
     }
 
@@ -178,7 +198,7 @@ async function getAdvice() {
             body: JSON.stringify({ city: displayName, temperature: temp, wind })
         });
 
-        if (!backendResponse.ok) throw new Error("BACKEND_UNAVAILABLE");
+        if (!backendResponse.ok) throw new Error(`BACKEND_HTTP_${backendResponse.status}`);
         const advice = await backendResponse.json();
 
         const finalCity = cleanPlaceName(advice.city, displayName);
@@ -205,10 +225,10 @@ async function getAdvice() {
         document.getElementById("safety").innerText = advice.safety;
         document.getElementById("travel").innerText = advice.travel;
     } catch (error) {
-        console.error(error);
-        weatherInfo.innerText = "⚠️ Location not found on the map. Please enter a real city, town, or area name.";
+        console.error("getAdvice error:", error);
+        weatherInfo.innerText = `⚠️ ${error.message || "Location not found on the map."}`;
         document.getElementById("clothing").innerText = "Unable to fetch recommendations for this location.";
-        document.getElementById("safety").innerText = "Please check the spelling and try again.";
+        document.getElementById("safety").innerText = "Please check spelling or network/Brave Shields and try again.";
         document.getElementById("travel").innerText = "Check your local weather for exact area updates.";
     }
 }
@@ -244,7 +264,6 @@ async function sendMessage() {
 
     chatHistory.push({ role: "user", content: message });
 
-    // Attach weather bundle if a city is mentioned or remembered
     let weatherPayload = lastWeatherContext?.bundle || null;
     let activeCity = lastWeatherContext?.city || null;
 
@@ -259,13 +278,10 @@ async function sendMessage() {
                 city: activeCity,
                 bundle: weatherPayload
             };
-        } catch (error) {
-    console.error(error);
-    weatherInfo.innerText = `⚠️ Error: ${error.message}`;
-    document.getElementById("clothing").innerText = "Unable to fetch recommendations for this location.";
-    document.getElementById("safety").innerText = "Please check the console (F12) for details.";
-    document.getElementById("travel").innerText = "Check your local weather for exact area updates.";
-}
+        } catch (_) {
+            // Keep prior context if lookup fails
+        }
+    }
 
     try {
         const res = await fetch(`${API_BASE}/chat`, {
@@ -285,7 +301,7 @@ async function sendMessage() {
         chatHistory.push({ role: "assistant", content: reply });
         botDiv.innerHTML = formatBotReply(reply);
     } catch (err) {
-        console.error(err);
+        console.error("sendMessage error:", err);
         const fallback = buildLocalFallback(message, activeCity, weatherPayload);
         botDiv.innerHTML = `${formatBotReply(fallback)}<br><small>DEBUG: ${escapeHtml(err.message)}</small>`;
     }
@@ -323,7 +339,7 @@ function buildLocalFallback(message, city, bundle) {
 
     return isHindi
         ? "कृपया शहर का नाम बताएं (जैसे: कोटपूतली, आमेर, जयपुर) या AWS /chat रूट कनेक्ट करें।"
-        : "Please mention a city (e.g., Kotputli, Amer, Jaipur) or connect the AWS /chat endpoint for full AI replies.";
+        : "Please mention a city (e.g., Kotputli, Amer, Jaipur) or check the AWS /chat endpoint.";
 }
 
 document.addEventListener("DOMContentLoaded", () => {
