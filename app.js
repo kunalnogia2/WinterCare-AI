@@ -259,10 +259,13 @@ async function sendMessage() {
                 city: activeCity,
                 bundle: weatherPayload
             };
-        } catch (_) {
-            // Keep prior context if lookup fails
-        }
-    }
+        } catch (error) {
+    console.error(error);
+    weatherInfo.innerText = `⚠️ Error: ${error.message}`;
+    document.getElementById("clothing").innerText = "Unable to fetch recommendations for this location.";
+    document.getElementById("safety").innerText = "Please check the console (F12) for details.";
+    document.getElementById("travel").innerText = "Check your local weather for exact area updates.";
+}
 
     try {
         const res = await fetch(`${API_BASE}/chat`, {
