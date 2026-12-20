@@ -37,7 +37,12 @@ async function getAdvice() {
             weatherData.nearest_area[0].areaName[0]
                 ? weatherData.nearest_area[0].areaName[0].value
                 : city;
-
+if (
+            !matchedCity.toLowerCase().includes(city.toLowerCase()) &&
+            !city.toLowerCase().includes(matchedCity.toLowerCase())
+        ) {
+            throw new Error("CITY_NOT_FOUND");
+        }
         const backendResponse = await fetch(
             "https://knkddz8qhl.execute-api.ap-southeast-2.amazonaws.com/advice",
             {
